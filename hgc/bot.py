@@ -46,6 +46,9 @@ class BotConfig:
     record_dir: str | None = None  # save raw (unannotated) frames for training
     duration: float | None = None
     verbose: bool = True
+    # Override the detector's UI bands (fractions of frame height), None = default.
+    ignore_top: float | None = None
+    ignore_bottom: float | None = None
 
 
 def measure_shift(before: np.ndarray, after: np.ndarray, expected, tol: float, min_inliers: int = 2):
@@ -84,15 +87,23 @@ class Bot:
             # With the learned classifier the geometric gates can stay permissive (it was
             # trained on those candidates); without it, use stricter hand-tuned rules.
             det_cfg = DetectorConfig(min_solidity=0.0, max_clutter=1.0) if classifier else DetectorConfig()
+        if self.cfg.ignore_top is not None:
+            det_cfg.ignore_top = self.cfg.ignore_top
+        if self.cfg.ignore_bottom is not None:
+            det_cfg.ignore_bottom = self.cfg.ignore_bottom
         self.det = TokenDetector(det_cfg, classifier)
         self.tracker = TokenTracker()
         self.speed_px = None if self.cfg.speed is None else self.cfg.speed * self.cfg.height
         self.pos = np.zeros(2)  # dead-reckoned player position, screen px, start = (0,0)
         self.blacklist: list[tuple[float, float, float]] = []  # world x, y, expiry
         self.visited: list[tuple[float, float, float]] = []  # world x, y, time
+        # Screen-fixed things (HUD icons, buttons): [x, y, score]. A candidate that stays
+        # at the same screen spot while the character walks is part of the HUD, not the
+        # world. score >= 2 means banned for the rest of the run.
+        self.hud: list[list[float]] = []
         self._top_crop: int | None = None
         self._frame_shape = None
-        self.stats = {"speed_updates": 0, "visible": 0, "reached": 0, "blacklisted": 0, "frames": 0, "moves": 0}
+        self.stats = {"speed_updates": 0, "visible": 0, "reached": 0, "blacklisted": 0, "frames": 0, "moves": 0, "hud": 0}
         self._iter = 0
         self.last_dets: list[Detection] = []
         for d in (self.cfg.debug_dir, self.cfg.record_dir):
@@ -130,9 +141,56 @@ class Bot:
         vp = self.viewport(frame)
         c = self.center(vp)
         self.stats["frames"] += 1
-        dets = self.det.detect(vp, c)
+        dets = [d for d in self.det.detect(vp, c) if not self._is_hud(d.x, d.y)]
         self.stats["visible"] += len(dets)
         return vp, c, dets
+
+    # ------------------------------------------------------------ HUD filter
+    def _hud_radius(self) -> float:
+        return 0.025 * self.cfg.height
+
+    def _is_hud(self, x: float, y: float) -> bool:
+        r2 = self._hud_radius() ** 2
+        return any(s >= 2 and (x - hx) ** 2 + (y - hy) ** 2 < r2 for hx, hy, s in self.hud)
+
+    def _learn_hud(self, before, after, disp, verified: bool) -> None:
+        """Mark detections that did not move on screen although the world shifted by
+        `disp`. `verified` = at least two other static tokens confirmed the world really
+        moved (so the character wasn't stuck); then one observation is enough, otherwise
+        two."""
+        h = self.cfg.height
+        tol2 = (0.012 * h) ** 2
+        r2 = self._hud_radius() ** 2
+        mv = np.asarray(disp, float)  # world moved on screen by -disp
+        mtol2 = (0.15 * float(np.linalg.norm(mv)) + 8.0) ** 2
+
+        def near(x, y, pts, t2):
+            return any((x - q.x) ** 2 + (y - q.y) ** 2 < t2 for q in pts)
+
+        fixed = []
+        for d in after:
+            # Explained by world motion: some earlier detection moved onto this spot.
+            if near(d.x + mv[0], d.y + mv[1], before, mtol2):
+                continue
+            same = [b for b in before if d.color == b.color and (d.x - b.x) ** 2 + (d.y - b.y) ** 2 < tol2]
+            # ...or the object that was here before shows up where the world moved it.
+            if not same or all(near(b.x - mv[0], b.y - mv[1], after, mtol2) for b in same):
+                continue
+            fixed.append(d)
+        # Unverified move and most of the scene stayed put: the character was probably
+        # stuck (or the game ignored the keys), so this says nothing about the HUD.
+        if not verified and len(fixed) >= 3 and len(fixed) >= 0.5 * len(after):
+            return
+        for d in fixed:
+            spot = next((s for s in self.hud if (d.x - s[0]) ** 2 + (d.y - s[1]) ** 2 < r2), None)
+            if spot is None:
+                spot = [d.x, d.y, 0.0]
+                self.hud.append(spot)
+            was = spot[2] >= 2
+            spot[2] += 2.0 if verified else 1.0
+            if spot[2] >= 2 and not was:
+                self.stats["hud"] += 1
+                self.log(f"ignoring screen-fixed object at ({d.x:.0f},{d.y:.0f}) [{d.color}] (HUD)")
 
     # --------------------------------------------------------------- movement
     def plan(self, dx: float, dy: float):
@@ -184,6 +242,7 @@ class Bot:
         """Move by (dx, dy) screen px, then re-observe and correct odometry/speed from
         how the static tokens shifted. Returns (reached_whole_plan, vp, c, dets)."""
         before = self._static_points()
+        before_dets = list(self.last_dets)
         phases = self.plan(dx, dy)
         total = sum(t for _, t in phases)
         disp = self.execute(phases, max_t)
@@ -191,6 +250,8 @@ class Bot:
         time.sleep(0.06)  # let the character settle and the stream catch up
         vp, c, dets = self.observe(fresh=True)
         L = float(np.linalg.norm(disp))
+        pred = disp.copy()
+        verified = False
         if vp is not None and L > 25:
             shift, n = measure_shift(before, self._det_points(dets), -disp, tol=0.35 * L + 8,
                                      min_inliers=1)
@@ -202,11 +263,17 @@ class Bot:
                     # trust the measurement for odometry.
                     self.speed_px *= 1.0 + (0.25 if n >= 2 else 0.12) * (ratio - 1.0)
                     disp = -shift
+                    verified = n >= 2
                     self.stats["speed_updates"] += 1
         self.pos += disp
         if vp is None:
             self.tracker.clear()
             return False, vp, c, dets
+        if float(np.linalg.norm(pred)) >= 0.05 * self.cfg.height:
+            self._learn_hud(before_dets, dets, disp, verified)
+        if self.hud:
+            dets = [d for d in dets if not self._is_hud(d.x, d.y)]
+            self.tracker.tracks = [t for t in self.tracker.tracks if not self._is_hud(t.x, t.y)]
         self.tracker.update(dets, shift=tuple(-disp))
         self.last_dets = dets
         return total <= max_t + 1e-6, vp, c, dets
@@ -363,7 +430,7 @@ class Bot:
         self.log(
             f"tokens walked to: {s['reached']}  moves: {s['moves']}  "
             f"avg tokens on screen: {s['visible'] / max(s['frames'], 1):.2f}  "
-            f"ignored: {s['blacklisted']}  speed: {self.speed_px:.0f}px/s ({s['speed_updates']} updates)  "
+            f"ignored: {s['blacklisted']}  HUD spots: {s['hud']}  speed: {self.speed_px:.0f}px/s ({s['speed_updates']} updates)  "
             f"offset from start: ({self.pos[0]:.0f},{self.pos[1]:.0f})"
         )
 

@@ -33,6 +33,10 @@ def main(argv=None) -> int:
     p.add_argument("--record-dir", default=None,
                    help="save raw frames here (training data for tools/train_classifier.py)")
     p.add_argument("--debug-every", type=int, default=5, help="save every Nth frame (debug/record)")
+    p.add_argument("--ignore-top", type=float, default=None,
+                   help="ignore this fraction of the frame height at the top (HUD), default 0.16")
+    p.add_argument("--ignore-bottom", type=float, default=None,
+                   help="ignore this fraction of the frame height at the bottom (hotbar), default 0.13")
     p.add_argument("--quiet", action="store_true")
     p.add_argument("--no-classifier", action="store_true",
                    help="use only the hand-tuned shape/colour rules")
@@ -43,6 +47,10 @@ def main(argv=None) -> int:
     p.add_argument("--window-index", type=int, default=0,
                    help="(Windows) which Roblox window if several are open")
     args = p.parse_args(argv)
+    if args.duration is not None:
+        # Watchdog: if a timed run overruns, print every thread's stack and exit.
+        import faulthandler
+        faulthandler.dump_traceback_later(args.duration + 30, exit=True)
 
     from .bot import Bot, BotConfig
 
@@ -59,6 +67,7 @@ def main(argv=None) -> int:
         height=args.height, fps=args.fps, speed=args.speed, leash=args.leash,
         priority=args.priority, dry_run=args.dry_run, debug_dir=args.debug_dir, record_dir=args.record_dir,
         debug_every=args.debug_every, duration=args.duration, verbose=not args.quiet,
+        ignore_top=args.ignore_top, ignore_bottom=args.ignore_bottom,
     )
     from .classify import load_default
 

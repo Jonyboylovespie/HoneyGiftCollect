@@ -24,6 +24,11 @@ bees spawn (Honey Gift and every other token) before they despawn.
    started, so it stays in your field. Returns toward the start when nothing is on screen.
 8. Anything it walked onto that is still there afterwards gets ignored for 10 s, which
    stops it chasing things that aren't collectable.
+9. Anything that stays at the same spot on screen while the character walks (HUD
+   icons, buttons) is part of the interface, not the world, and is ignored for the rest
+   of the run. This needs movement, so `--dry-run` can't learn it; there you can widen
+   the ignored UI bands with `--ignore-top` / `--ignore-bottom` (fractions of frame
+   height, defaults 0.16 / 0.13).
 
 ## Game setup (both platforms)
 
