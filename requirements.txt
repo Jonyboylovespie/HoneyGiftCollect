@@ -1,0 +1,5 @@
+numpy>=1.24
+opencv-python-headless>=4.8
+mss>=9.0 ; sys_platform == "win32"
+# Linux: python3-gobject (GStreamer), python3-dbus and python3-evdev come from system
+# packages; create the venv with --system-site-packages.
