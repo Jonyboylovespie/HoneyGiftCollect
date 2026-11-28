@@ -37,7 +37,9 @@ class DetectorConfig:
     player_radius: float = 0.09
     # UI regions to ignore (fractions of frame height/width): top bar, bottom hotbar.
     ignore_top: float = 0.16
-    ignore_bottom: float = 0.13
+    # 0.22 (was 0.13): on the Windows client at ~700 px tall the ability/buff icons above
+    # the hotbar sit at y/h ~0.79-0.84 and were accepted as static "tokens" every frame.
+    ignore_bottom: float = 0.22
     ignore_left: float = 0.0
     ignore_right: float = 0.0
 

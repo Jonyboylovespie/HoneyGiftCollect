@@ -14,6 +14,10 @@ def parse_priority(s: str) -> dict[str, float]:
 
 
 def main(argv=None) -> int:
+    args_in = sys.argv[1:] if argv is None else list(argv)
+    if "--honey" in args_in:  # honey-token-only mode (package `honey`)
+        from honey.__main__ import main as honey_main
+        return honey_main([a for a in args_in if a != "--honey"])
     p = argparse.ArgumentParser(
         prog="hgc",
         description="Walks to and collects Bee Swarm Simulator tokens (top-down camera).",

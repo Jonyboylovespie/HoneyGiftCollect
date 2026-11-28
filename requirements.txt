@@ -3,3 +3,4 @@ opencv-python-headless>=4.8
 mss>=9.0 ; sys_platform == "win32"
 # Linux: python3-gobject (GStreamer), python3-dbus and python3-evdev come from system
 # packages; create the venv with --system-site-packages.
+scikit-learn==1.5.2  # honey mode classifier (honey/honey_hgb.pkl was pickled with 1.5.2)
